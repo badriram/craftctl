@@ -64,6 +64,7 @@ fn select(cat: &catalog::Catalog, cfg: &Config, names: &[String]) -> Result<Vec<
             Some(a) => out.push(a.clone()),
             None => match cat.rejected.iter().find(|(id, _)| id == n) {
                 Some((_, why)) => bail!("{n} is in the catalog but refused: {why}"),
+                None if cat.unreleased.contains(n) => bail!("{n} has no stable release yet"),
                 None => bail!("unknown app {n} (see `craftctl config`)"),
             },
         }
@@ -198,6 +199,9 @@ fn real_main() -> Result<u32> {
             }
             for (id, why) in &cat.rejected {
                 println!("  {id:<15} refused: {why}");
+            }
+            for id in &cat.unreleased {
+                println!("  {id:<15} no stable release yet");
             }
             0
         }

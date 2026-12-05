@@ -18,7 +18,7 @@ pub const CATALOG_URL: &str = "https://getartcraft.com/launcher-catalog.toml";
 pub const SIGNATURE_URL: &str = "https://getartcraft.com/launcher-catalog.toml.sig";
 /// From storytold/craft-launcher, crates/core/assets/launcher-catalog-public-key.pem.
 const PUBLIC_KEY_PEM: &str = include_str!("../assets/launcher-catalog-public-key.pem");
-const MAX_CATALOG: u64 = 1 << 20;
+const MAX_CATALOG: u64 = 8 << 20;
 const MAX_SIGNATURE: u64 = 128;
 
 /// Apple Developer team that signs every official ArtCraft app.
@@ -48,6 +48,8 @@ pub struct Catalog {
     pub apps: Vec<App>,
     /// Rows refused by the identity policy: (id, reason).
     pub rejected: Vec<(String, String)>,
+    /// Apps the catalog lists with release data but no stable release yet (nightly only).
+    pub unreleased: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -125,9 +127,16 @@ fn vet(r: Record) -> Result<App, String> {
 pub fn parse(bytes: &[u8]) -> Result<Catalog> {
     let text = std::str::from_utf8(bytes).context("catalog is not UTF-8")?;
     let doc: Document = toml::from_str(text).context("parsing catalog")?;
-    let mut cat = Catalog { apps: vec![], rejected: vec![] };
+    let mut cat = Catalog { apps: vec![], rejected: vec![], unreleased: vec![] };
+    let has_release_data = doc.apps.iter().any(|r| r.get("releases").is_some());
     for row in doc.apps {
         let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        // Catalogs that carry release metadata list nightly-only and not-yet-built apps too;
+        // those have no GitHub "latest" release to install.
+        if has_release_data && row.get("releases").and_then(|r| r.get("stable")).is_none() {
+            cat.unreleased.push(id);
+            continue;
+        }
         match row.try_into::<Record>() {
             Ok(rec) => match vet(rec) {
                 Ok(app) => cat.apps.push(app),
@@ -195,6 +204,11 @@ mod tests {
         verify(FIXTURE, FIXTURE_SIG, &pinned_key()).unwrap();
         let cat = parse(FIXTURE).unwrap();
         assert!(cat.apps.iter().any(|a| a.id == "figcraft" && a.repo == "storytold/figcraft"));
+        // Nightly-only (stencilcraft) and release-less (loopcraft) rows are set aside, not installed.
+        for id in ["stencilcraft", "loopcraft"] {
+            assert!(cat.unreleased.iter().any(|u| u == id), "{id} should be unreleased");
+            assert!(!cat.apps.iter().any(|a| a.id == id));
+        }
     }
 
     #[test]
