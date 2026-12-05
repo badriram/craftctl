@@ -13,6 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey, pkcs8::DecodePublicKey};
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 pub const CATALOG_URL: &str = "https://getartcraft.com/launcher-catalog.toml";
 pub const SIGNATURE_URL: &str = "https://getartcraft.com/launcher-catalog.toml.sig";
@@ -161,13 +162,51 @@ fn cache_dir() -> PathBuf {
     }
 }
 
-/// Fetch, verify and parse the catalog; fall back to the last verified copy when offline.
+/// How long craftctl keeps working from a cached catalog it cannot refresh.
+pub const MAX_STALE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+
+const UPDATE_HINT: &str = "if ArtCraft changed its signing key, update craftctl: \
+     curl -fsSL https://raw.githubusercontent.com/badriram/craftctl/main/install.sh | sh";
+
+/// Why a fresh catalog could not be used.
+enum Fresh {
+    /// Network or HTTP failure.
+    Unreachable(anyhow::Error),
+    /// Downloaded, but the signature does not match the pinned key (a key rotation, or tampering).
+    BadSignature,
+}
+
+/// Decide what to do with a cached catalog that is `age` old: a warning to print, or an error
+/// once it is older than `MAX_STALE`.
+fn stale_policy(age: Duration, why: &Fresh) -> Result<String> {
+    let days = age.as_secs() as f64 / 86_400.0;
+    let reason = match why {
+        Fresh::Unreachable(e) => format!("catalog unavailable ({})", crate::util::first_line(e)),
+        Fresh::BadSignature => {
+            format!("live catalog signature does not match craftctl's pinned key; {UPDATE_HINT}")
+        }
+    };
+    if age > MAX_STALE {
+        bail!(
+            "{reason}; the cached copy was last verified {days:.1} days ago, more than {} days",
+            MAX_STALE.as_secs() / 86_400
+        );
+    }
+    Ok(format!("warning: {reason}; using the cached copy from {days:.1} days ago"))
+}
+
+/// Fetch, verify and parse the catalog; fall back to the last verified copy for up to
+/// `MAX_STALE` when the live one cannot be fetched or verified.
 pub fn load(http: &Http) -> Result<Catalog> {
     let key = pinned_key();
     let fresh = http
         .get_bytes(CATALOG_URL, MAX_CATALOG)
         .and_then(|b| Ok((b, http.get_bytes(SIGNATURE_URL, MAX_SIGNATURE)?)))
-        .and_then(|(b, s)| verify(&b, &s, &key).map(|_| (b, s)));
+        .map_err(Fresh::Unreachable)
+        .and_then(|(b, s)| match verify(&b, &s, &key) {
+            Ok(()) => Ok((b, s)),
+            Err(_) => Err(Fresh::BadSignature),
+        });
     let (dir, toml_path, sig_path) = {
         let d = cache_dir();
         (d.clone(), d.join("launcher-catalog.toml"), d.join("launcher-catalog.toml.sig"))
@@ -179,12 +218,18 @@ pub fn load(http: &Http) -> Result<Catalog> {
             let _ = std::fs::write(&sig_path, &s);
             b
         }
-        Err(e) => {
-            eprintln!(
-                "warning: catalog unavailable ({}); using the cached copy",
-                crate::util::first_line(&e)
-            );
-            let b = std::fs::read(&toml_path).context("no cached catalog either")?;
+        Err(why) => {
+            // The cache is written only after a successful verification, so its mtime is
+            // when the catalog was last verified live.
+            let age = std::fs::metadata(&toml_path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| SystemTime::now().duration_since(t).ok())
+                .unwrap_or(Duration::MAX);
+            let Ok(b) = std::fs::read(&toml_path) else {
+                return Err(stale_policy(Duration::MAX, &why).unwrap_err().context("no cached catalog"));
+            };
+            eprintln!("{}", stale_policy(age, &why)?);
             verify(&b, &std::fs::read(&sig_path)?, &key).context("cached catalog")?;
             b
         }
@@ -216,6 +261,29 @@ mod tests {
         let mut bad = FIXTURE.to_vec();
         bad[10] ^= 1;
         assert!(verify(&bad, FIXTURE_SIG, &pinned_key()).is_err());
+    }
+
+    #[test]
+    fn stale_cache_warns_then_fails_after_three_days() {
+        let day = Duration::from_secs(86_400);
+        let w = stale_policy(2 * day, &Fresh::BadSignature).unwrap();
+        assert!(w.starts_with("warning:") && w.contains("update craftctl"), "{w}");
+        assert!(stale_policy(3 * day + Duration::from_secs(1), &Fresh::BadSignature).is_err());
+        let net = Fresh::Unreachable(anyhow!("timed out"));
+        assert!(stale_policy(day, &net).unwrap().contains("timed out"));
+        assert!(stale_policy(Duration::MAX, &net).is_err());
+    }
+
+    /// Run by the scheduled `catalog-key` workflow: does the live catalog still verify with the
+    /// pinned key? Fails as soon as ArtCraft rotates it.
+    #[test]
+    #[ignore = "network"]
+    fn live_catalog_verifies_with_pinned_key() {
+        let http = Http::new();
+        let b = http.get_bytes(CATALOG_URL, MAX_CATALOG).unwrap();
+        let s = http.get_bytes(SIGNATURE_URL, MAX_SIGNATURE).unwrap();
+        verify(&b, &s, &pinned_key()).expect("live catalog no longer verifies: ArtCraft rotated its key?");
+        parse(&b).unwrap();
     }
 
     fn row(extra: &str) -> Vec<u8> {
