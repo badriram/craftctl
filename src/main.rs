@@ -38,7 +38,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Installed versions vs. the latest releases
-    Status { apps: Vec<String> },
+    Status {
+        apps: Vec<String>,
+        /// Print JSON (for scripts and AI agents): every app's description, state and versions
+        #[arg(long)]
+        json: bool,
+    },
     /// Update installed apps; name apps (or pass --all) to install new ones
     Update {
         apps: Vec<String>,
@@ -119,32 +124,88 @@ fn releases(http: &Http, apps: &[App]) -> Vec<Result<Release>> {
     })
 }
 
-fn status(ctx: &Ctx, apps: &[App]) -> u32 {
+/// Where one app stands, for `status`.
+struct Row<'a> {
+    app: &'a App,
+    gui: Option<String>,
+    cli: Option<String>,
+    latest: Option<String>,
+    error: Option<String>,
+    state: &'static str,
+    update: bool,
+}
+
+fn rows<'a>(ctx: &Ctx, apps: &'a [App]) -> Vec<Row<'a>> {
+    apps.iter()
+        .zip(releases(ctx.http, apps))
+        .map(|(app, rel)| {
+            let gui = install::gui_version(ctx.cfg, app);
+            let cli = install::cli_version(ctx.cfg, app);
+            let removed = rel.as_ref().is_ok_and(|r| install::gui_removed(ctx.cfg, app, r));
+            let state = match (&gui, &cli) {
+                (None, None) => "not_installed",
+                _ if removed => "app_removed",
+                _ => "installed",
+            };
+            let update = state == "installed"
+                && rel.as_ref().is_ok_and(|r| {
+                    let gui_ok = !ctx.cfg.install_apps || util::is_current(gui.as_deref(), &r.version);
+                    !(gui_ok && util::is_current(cli.as_deref(), &r.version))
+                });
+            let (latest, error) = match rel {
+                Ok(r) => (Some(r.version), None),
+                Err(e) => (None, Some(first_line(&e))),
+            };
+            Row { app, gui, cli, latest, error, state, update }
+        })
+        .collect()
+}
+
+fn status(ctx: &Ctx, apps: &[App], unreleased: &[String], json: bool) -> u32 {
+    let rows = rows(ctx, apps);
+    let failures = rows.iter().filter(|r| r.error.is_some()).count() as u32;
+    if json {
+        let apps: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.app.id,
+                    "name": r.app.name,
+                    "description": r.app.tagline,
+                    "state": r.state,
+                    "gui": r.gui,
+                    "cli": r.cli,
+                    "latest": r.latest,
+                    "update_available": r.update,
+                    "error": r.error,
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "install_command": "craftctl sync <id>...",
+            "states": {
+                "installed": "app present; plain `craftctl sync` keeps it updated",
+                "not_installed": "available; install with `craftctl sync <id>`",
+                "app_removed": "GUI deleted; the next plain sync removes its CLI and MCP server",
+            },
+            "apps": apps,
+            "unreleased": unreleased,
+        });
+        println!("{}", serde_json::to_string_pretty(&doc).expect("JSON of plain values"));
+        return failures;
+    }
     println!("{:<15} {:>9} {:>9} {:>9}", "app", "gui", "cli", "latest");
-    let mut failures = 0;
-    for (app, rel) in apps.iter().zip(releases(ctx.http, apps)) {
-        let gui = install::gui_version(ctx.cfg, app);
-        let cli = install::cli_version(ctx.cfg, app);
-        let (latest, note) = match &rel {
-            Ok(r) => {
-                let gui_ok = !ctx.cfg.install_apps || util::is_current(gui.as_deref(), &r.version);
-                let stale = !(gui_ok && util::is_current(cli.as_deref(), &r.version));
-                (r.version.clone(), if stale { "  <- update" } else { "" }.to_string())
-            }
-            Err(e) => {
-                failures += 1;
-                ("?".into(), format!("  {}", first_line(e)))
-            }
+    for r in &rows {
+        let note = match (&r.error, r.state) {
+            (Some(e), _) => format!("  {e}"),
+            (None, "not_installed") => "  (not installed)".into(),
+            (None, "app_removed") => "  (app removed: sync removes its cli)".into(),
+            (None, _) if r.update => "  <- update".into(),
+            _ => String::new(),
         };
-        let note = if gui.is_none() && cli.is_none() && rel.is_ok() {
-            "  (not installed)".to_string()
-        } else if rel.as_ref().is_ok_and(|r| install::gui_removed(ctx.cfg, app, r)) {
-            "  (app removed: sync removes its cli)".to_string()
-        } else {
-            note
-        };
-        let show = |v: Option<String>| v.unwrap_or_else(|| "-".into());
-        println!("{:<15} {:>9} {:>9} {:>9}{note}", app.id, show(gui), show(cli), latest);
+        let show = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
+        let latest = r.latest.clone().unwrap_or_else(|| "?".into());
+        println!("{:<15} {:>9} {:>9} {:>9}{note}", r.app.id, show(&r.gui), show(&r.cli), latest);
     }
     failures
 }
@@ -243,10 +304,12 @@ fn real_main() -> Result<u32> {
     let cat = catalog::load(&http)?;
     let ctx = Ctx { cfg: &cfg, http: &http, dry_run: cli.dry_run };
     if cli.dry_run {
-        println!("(dry run: nothing will be downloaded or written)");
+        eprintln!("(dry run: nothing will be downloaded or written)");
     }
     Ok(match cli.cmd {
-        Cmd::Status { apps } => status(&ctx, &select(&cat, &cfg, &apps, Scope::Every)?),
+        Cmd::Status { apps, json } => {
+            status(&ctx, &select(&cat, &cfg, &apps, Scope::Every)?, &cat.unreleased, json)
+        }
         Cmd::Update { apps, all } => {
             let plain = apps.is_empty() && !all;
             update(&ctx, &select(&cat, &cfg, &apps, scope(all))?, plain).0
@@ -312,6 +375,7 @@ mod tests {
             repo: format!("storytold/{id}"),
             team: "T".into(),
             linux_key: None,
+            tagline: None,
         }
     }
 

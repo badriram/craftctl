@@ -38,6 +38,7 @@ Restart Claude Desktop afterwards to load new servers.
 | Command | What it does |
 |---|---|
 | `craftctl status [app…]` | Installed GUI and CLI versions vs. the latest release |
+| `craftctl status --json` | The same as JSON, with each app's description and state (`installed`, `not_installed`, `app_removed`), for scripts and AI agents |
 | `craftctl update [app…]` | Update installed apps; named apps are installed if missing |
 | `craftctl mcp [app…]` | Register MCP servers with the configured clients |
 | `craftctl mcp --remove app…` | Unregister servers |

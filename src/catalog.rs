@@ -42,6 +42,8 @@ pub struct App {
     pub team: String,
     /// Fingerprint of the key that signs Linux releases, if the publisher signs them.
     pub linux_key: Option<String>,
+    /// One-line description from the catalog, e.g. "Parametric 3D CAD".
+    pub tagline: Option<String>,
 }
 
 #[derive(Debug)]
@@ -67,6 +69,8 @@ struct Record {
     repo: Option<String>,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    tagline: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -121,7 +125,8 @@ fn vet(r: Record) -> Result<App, String> {
     if bundle_name.is_empty() || bundle_name.contains('/') || bundle_name.starts_with('.') {
         return Err("unsafe bundle name".into());
     }
-    Ok(App { id: r.id, name: r.name, binary, bundle_name, repo, team, linux_key })
+    let tagline = r.tagline.filter(|t| !t.trim().is_empty());
+    Ok(App { id: r.id, name: r.name, binary, bundle_name, repo, team, linux_key, tagline })
 }
 
 /// Parse verified catalog bytes. Bad rows are skipped, not fatal.
@@ -249,6 +254,7 @@ mod tests {
         verify(FIXTURE, FIXTURE_SIG, &pinned_key()).unwrap();
         let cat = parse(FIXTURE).unwrap();
         assert!(cat.apps.iter().any(|a| a.id == "figcraft" && a.repo == "storytold/figcraft"));
+        assert!(cat.apps.iter().all(|a| a.tagline.is_some()), "every app has a description");
         // Nightly-only (stencilcraft) and release-less (loopcraft) rows are set aside, not installed.
         for id in ["stencilcraft", "loopcraft"] {
             assert!(cat.unreleased.iter().any(|u| u == id), "{id} should be unreleased");
