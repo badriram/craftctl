@@ -49,6 +49,15 @@ fn arch() -> &'static str {
     std::env::consts::ARCH // "x86_64" or "aarch64", as the release names use
 }
 
+/// On Linux the app and its CLI are one install, so removing the app removes the CLI too.
+pub fn gui_removed(_cfg: &Config, _app: &App, _rel: &Release) -> bool {
+    false
+}
+
+pub fn remove_cli(_ctx: &Ctx, app: &App) -> Result<String> {
+    anyhow::bail!("{}: on Linux the CLI is removed with the app", app.id)
+}
+
 pub fn update(ctx: &Ctx, app: &App, rel: &Release) -> Vec<Result<String>> {
     let tree = update_tree(ctx, app, rel).map_err(|e| e.context("install"));
     let changed = matches!(&tree, Ok(s) if s.contains("installed"));

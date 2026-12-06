@@ -49,6 +49,11 @@ Restart Claude Desktop afterwards to load new servers.
 the apps you already have (GUI or CLI installed), so a plain `sync` never adds new apps; new
 ones are installed only when named or with `--all`. `status` lists every app, marking the ones
 you don't have. Excluded apps are always skipped.
+
+On macOS the GUI app decides whether you have an app. Delete it from `/Applications` and the
+next plain `sync` removes its CLI and unregisters its MCP server; install it again (from the
+ArtCraft Launcher, a download, or `craftctl sync <app>`) and the next `sync` adds the CLI and
+server back. With `install_apps = false`, the CLI decides instead.
 An app that is open is skipped, and updated on the next run.
 
 ## Layout

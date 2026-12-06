@@ -40,6 +40,16 @@ pub fn cli_bin(cfg: &Config, app: &App) -> PathBuf {
     platform::cli_bin(cfg, app)
 }
 
+/// True when the person deleted the app's GUI but its CLI remains (macOS).
+pub fn gui_removed(cfg: &Config, app: &App, rel: &Release) -> bool {
+    platform::gui_removed(cfg, app, rel)
+}
+
+/// Remove the CLI of an app whose GUI was removed.
+pub fn remove_cli(ctx: &Ctx, app: &App) -> Result<String> {
+    platform::remove_cli(ctx, app)
+}
+
 /// Install or update everything for one app. One result per step, for the report line.
 pub fn update(ctx: &Ctx, app: &App, rel: &Release) -> Vec<Result<String>> {
     platform::update(ctx, app, rel)

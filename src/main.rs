@@ -138,6 +138,8 @@ fn status(ctx: &Ctx, apps: &[App]) -> u32 {
         };
         let note = if gui.is_none() && cli.is_none() && rel.is_ok() {
             "  (not installed)".to_string()
+        } else if rel.as_ref().is_ok_and(|r| install::gui_removed(ctx.cfg, app, r)) {
+            "  (app removed: sync removes its cli)".to_string()
         } else {
             note
         };
@@ -147,8 +149,12 @@ fn status(ctx: &Ctx, apps: &[App]) -> u32 {
     failures
 }
 
-fn update(ctx: &Ctx, apps: &[App]) -> u32 {
+/// Install or update `apps`. On a plain run (no apps named), an app whose GUI the person
+/// deleted has its CLI removed instead of its GUI reinstalled. Returns the failure count and
+/// the ids of the apps removed that way.
+fn update(ctx: &Ctx, apps: &[App], plain: bool) -> (u32, Vec<String>) {
     let mut failures = 0;
+    let mut removed = vec![];
     for (app, rel) in apps.iter().zip(releases(ctx.http, apps)) {
         let rel = match rel {
             Ok(r) => r,
@@ -158,6 +164,17 @@ fn update(ctx: &Ctx, apps: &[App]) -> u32 {
                 continue;
             }
         };
+        if plain && install::gui_removed(ctx.cfg, app, &rel) {
+            match install::remove_cli(ctx, app) {
+                Ok(s) => println!("{:<15} {s}", app.id),
+                Err(e) => {
+                    failures += 1;
+                    println!("{:<15} ERROR {}", app.id, first_line(&e));
+                }
+            }
+            removed.push(app.id.clone());
+            continue;
+        }
         let mut parts = vec![];
         for step in install::update(ctx, app, &rel) {
             match step {
@@ -170,7 +187,7 @@ fn update(ctx: &Ctx, apps: &[App]) -> u32 {
         }
         println!("{:<15} {}", app.id, parts.join(" | "));
     }
-    failures
+    (failures, removed)
 }
 
 fn mcp(ctx: &Ctx, apps: &[App], full_run: bool, remove: bool) -> u32 {
@@ -230,13 +247,19 @@ fn real_main() -> Result<u32> {
     }
     Ok(match cli.cmd {
         Cmd::Status { apps } => status(&ctx, &select(&cat, &cfg, &apps, Scope::Every)?),
-        Cmd::Update { apps, all } => update(&ctx, &select(&cat, &cfg, &apps, scope(all))?),
+        Cmd::Update { apps, all } => {
+            let plain = apps.is_empty() && !all;
+            update(&ctx, &select(&cat, &cfg, &apps, scope(all))?, plain).0
+        }
         Cmd::Mcp { apps, remove } => {
             mcp(&ctx, &select(&cat, &cfg, &apps, Scope::Installed)?, apps.is_empty(), remove)
         }
         Cmd::Sync { apps, all } => {
-            let selected = select(&cat, &cfg, &apps, scope(all))?;
-            update(&ctx, &selected) + mcp(&ctx, &selected, apps.is_empty(), false)
+            let mut selected = select(&cat, &cfg, &apps, scope(all))?;
+            let (failures, removed) = update(&ctx, &selected, apps.is_empty() && !all);
+            // Removed apps drop out of the registration, so the prune unregisters them.
+            selected.retain(|a| !removed.contains(&a.id));
+            failures + mcp(&ctx, &selected, apps.is_empty(), false)
         }
         Cmd::Config => {
             println!("config: {}", config::path().display());

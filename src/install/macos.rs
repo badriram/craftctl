@@ -41,6 +41,35 @@ pub fn update(ctx: &Ctx, app: &App, rel: &Release) -> Vec<Result<String>> {
     steps
 }
 
+fn app_asset(app: &App, rel: &Release) -> String {
+    format!("{}-{}-macos-universal.dmg", app.id, rel.version)
+}
+
+/// The GUI app was deleted from /Applications but its CLI is still here: the person removed
+/// the app. Only when craftctl installs GUI apps and the release has one, so CLI-only apps
+/// are never taken for removed.
+pub fn gui_removed(cfg: &Config, app: &App, rel: &Release) -> bool {
+    cfg.install_apps
+        && gui_version(cfg, app).is_none()
+        && cli_version(cfg, app).is_some()
+        && rel.asset(&app_asset(app, rel)).is_some()
+}
+
+/// Delete the CLI of an app whose GUI was removed, and its link in the bin folder.
+pub fn remove_cli(ctx: &Ctx, app: &App) -> Result<String> {
+    let have = cli_version(ctx.cfg, app).unwrap_or_else(|| "-".into());
+    if ctx.dry_run {
+        return Ok(format!("app removed, so cli {have} -> removed (dry run)"));
+    }
+    let bin = cli_bin(ctx.cfg, app);
+    let ln = ctx.cfg.bin_dir().join(bin.file_name().context("CLI has no name")?);
+    if std::fs::read_link(&ln).is_ok_and(|t| t == bin) {
+        std::fs::remove_file(&ln).with_context(|| format!("removing {}", ln.display()))?;
+    }
+    remove_dir_if_exists(&cli_dir(ctx.cfg, app))?;
+    Ok(format!("app removed, so cli {have} -> removed"))
+}
+
 /// Code signature must be valid and from `team`; bundles must also pass Gatekeeper (notarized).
 fn verify_signature(path: &Path, team: &str, bundle: bool) -> Result<()> {
     let mut check = Command::new("codesign");
@@ -69,7 +98,7 @@ fn update_app(ctx: &Ctx, app: &App, rel: &Release) -> Result<String> {
         return Ok(format!("app {} ok", have.unwrap_or_default()));
     }
     let from = have.clone().unwrap_or_else(|| "-".into());
-    let asset = format!("{}-{}-macos-universal.dmg", app.id, rel.version);
+    let asset = app_asset(app, rel);
     if rel.asset(&asset).is_none() {
         return Ok("app: no macOS build in release".into());
     }
