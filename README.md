@@ -26,8 +26,9 @@ Or build it yourself: `cargo install --git https://github.com/badriram/craftctl`
 Then:
 
 ```sh
-craftctl -n sync    # dry run: what would be installed and registered
-craftctl sync       # install everything, register MCP servers
+craftctl status               # every app the catalog offers, and what you have
+craftctl sync figcraft cadcraft  # install the apps you name, register their MCP servers
+craftctl sync --all           # or install every app
 ```
 
 Restart Claude Desktop afterwards to load new servers.
@@ -37,13 +38,17 @@ Restart Claude Desktop afterwards to load new servers.
 | Command | What it does |
 |---|---|
 | `craftctl status [app…]` | Installed GUI and CLI versions vs. the latest release |
-| `craftctl update [app…]` | Install or update GUI apps and CLIs |
+| `craftctl update [app…]` | Update installed apps; named apps are installed if missing |
 | `craftctl mcp [app…]` | Register MCP servers with the configured clients |
 | `craftctl mcp --remove app…` | Unregister servers |
 | `craftctl sync [app…]` | `update`, then `mcp` (what topgrade runs) |
+| `craftctl sync --all` | Also install every app not yet installed |
 | `craftctl config` | Config path, allowed folders, and every app the catalog offers |
 
-`-n` / `--dry-run` works with all of them. With no app ids, every app not excluded is used.
+`-n` / `--dry-run` works with all of them. With no app ids, `update`, `sync` and `mcp` act on
+the apps you already have (GUI or CLI installed), so a plain `sync` never adds new apps; new
+ones are installed only when named or with `--all`. `status` lists every app, marking the ones
+you don't have. Excluded apps are always skipped.
 An app that is open is skipped, and updated on the next run.
 
 ## Layout

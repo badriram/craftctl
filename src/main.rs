@@ -39,8 +39,13 @@ struct Cli {
 enum Cmd {
     /// Installed versions vs. the latest releases
     Status { apps: Vec<String> },
-    /// Install or update GUI apps and CLIs (default: every app not excluded)
-    Update { apps: Vec<String> },
+    /// Update installed apps; name apps (or pass --all) to install new ones
+    Update {
+        apps: Vec<String>,
+        /// Also install every app not yet installed (except excluded ones)
+        #[arg(long, conflicts_with = "apps")]
+        all: bool,
+    },
     /// Register MCP servers with the configured clients
     Mcp {
         apps: Vec<String>,
@@ -49,14 +54,48 @@ enum Cmd {
         remove: bool,
     },
     /// update, then mcp: what topgrade runs
-    Sync { apps: Vec<String> },
+    Sync {
+        apps: Vec<String>,
+        /// Also install every app not yet installed (except excluded ones)
+        #[arg(long, conflicts_with = "apps")]
+        all: bool,
+    },
     /// Print the config file path and the apps the catalog offers
     Config,
 }
 
-fn select(cat: &catalog::Catalog, cfg: &Config, names: &[String]) -> Result<Vec<App>> {
+/// Which apps a command acts on when no app is named.
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    /// Every app the catalog offers (status, `--all`).
+    Every,
+    /// Only apps with a GUI or CLI already installed, so a plain `sync` never adds new apps.
+    Installed,
+}
+
+fn installed(cfg: &Config, app: &App) -> bool {
+    install::cli_version(cfg, app).is_some() || install::gui_version(cfg, app).is_some()
+}
+
+/// The not-excluded apps, narrowed to installed ones unless `Every` is asked for.
+fn defaults(apps: &[App], exclude: &[String], scope: Scope, installed: impl Fn(&App) -> bool) -> Vec<App> {
+    apps.iter()
+        .filter(|a| !exclude.contains(&a.id))
+        .filter(|a| scope == Scope::Every || installed(a))
+        .cloned()
+        .collect()
+}
+
+fn select(cat: &catalog::Catalog, cfg: &Config, names: &[String], scope: Scope) -> Result<Vec<App>> {
     if names.is_empty() {
-        return Ok(cat.apps.iter().filter(|a| !cfg.exclude.contains(&a.id)).cloned().collect());
+        let apps = defaults(&cat.apps, &cfg.exclude, scope, |a| installed(cfg, a));
+        if apps.is_empty() && scope == Scope::Installed {
+            println!(
+                "no ArtCraft apps installed yet: name the ones you want (craftctl sync figcraft) \
+                 or install them all with --all; `craftctl status` lists them"
+            );
+        }
+        return Ok(apps);
     }
     let mut out = vec![];
     for n in names {
@@ -96,6 +135,11 @@ fn status(ctx: &Ctx, apps: &[App]) -> u32 {
                 failures += 1;
                 ("?".into(), format!("  {}", first_line(e)))
             }
+        };
+        let note = if gui.is_none() && cli.is_none() && rel.is_ok() {
+            "  (not installed)".to_string()
+        } else {
+            note
         };
         let show = |v: Option<String>| v.unwrap_or_else(|| "-".into());
         println!("{:<15} {:>9} {:>9} {:>9}{note}", app.id, show(gui), show(cli), latest);
@@ -171,6 +215,10 @@ fn mcp(ctx: &Ctx, apps: &[App], full_run: bool, remove: bool) -> u32 {
     failures
 }
 
+fn scope(all: bool) -> Scope {
+    if all { Scope::Every } else { Scope::Installed }
+}
+
 fn real_main() -> Result<u32> {
     let cli = Cli::parse();
     let cfg = config::load()?;
@@ -181,11 +229,13 @@ fn real_main() -> Result<u32> {
         println!("(dry run: nothing will be downloaded or written)");
     }
     Ok(match cli.cmd {
-        Cmd::Status { apps } => status(&ctx, &select(&cat, &cfg, &apps)?),
-        Cmd::Update { apps } => update(&ctx, &select(&cat, &cfg, &apps)?),
-        Cmd::Mcp { apps, remove } => mcp(&ctx, &select(&cat, &cfg, &apps)?, apps.is_empty(), remove),
-        Cmd::Sync { apps } => {
-            let selected = select(&cat, &cfg, &apps)?;
+        Cmd::Status { apps } => status(&ctx, &select(&cat, &cfg, &apps, Scope::Every)?),
+        Cmd::Update { apps, all } => update(&ctx, &select(&cat, &cfg, &apps, scope(all))?),
+        Cmd::Mcp { apps, remove } => {
+            mcp(&ctx, &select(&cat, &cfg, &apps, Scope::Installed)?, apps.is_empty(), remove)
+        }
+        Cmd::Sync { apps, all } => {
+            let selected = select(&cat, &cfg, &apps, scope(all))?;
             update(&ctx, &selected) + mcp(&ctx, &selected, apps.is_empty(), false)
         }
         Cmd::Config => {
@@ -223,5 +273,32 @@ fn main() -> ExitCode {
             eprintln!("craftctl: {e:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(id: &str) -> App {
+        App {
+            id: id.into(),
+            name: id.into(),
+            binary: id.into(),
+            bundle_name: id.into(),
+            repo: format!("storytold/{id}"),
+            team: "T".into(),
+            linux_key: None,
+        }
+    }
+
+    #[test]
+    fn plain_runs_touch_only_installed_apps() {
+        let apps = [app("figcraft"), app("cadcraft"), app("mailcraft")];
+        let exclude = vec!["mailcraft".to_string()];
+        let have = |a: &App| a.id == "figcraft" || a.id == "mailcraft";
+        let ids = |v: Vec<App>| v.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(defaults(&apps, &exclude, Scope::Installed, have)), ["figcraft"]);
+        assert_eq!(ids(defaults(&apps, &exclude, Scope::Every, have)), ["figcraft", "cadcraft"]);
     }
 }

@@ -40,4 +40,4 @@ case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) echo "note: add $BIN_DIR to your PATH" ;;
 esac
-echo "next: craftctl -n sync   (dry run), then: craftctl sync"
+echo "next: craftctl status (what is available), then: craftctl sync <app>... (or --all)"
