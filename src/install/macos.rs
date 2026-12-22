@@ -71,7 +71,13 @@ pub fn remove_cli(ctx: &Ctx, app: &App) -> Result<String> {
 }
 
 /// Code signature must be valid and from `team`; bundles must also pass Gatekeeper (notarized).
+///
+/// codesign itself checks the team, against the certificate. Never read the team from the text
+/// `codesign -d` prints: the signer chooses parts of it, so it can contain a forged team line.
 fn verify_signature(path: &Path, team: &str, bundle: bool) -> Result<()> {
+    if team.len() != 10 || !team.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        bail!("{team:?} is not an Apple team ID");
+    }
     let mut check = Command::new("codesign");
     check.args(["--verify", "--deep"]);
     if !bundle {
@@ -79,13 +85,9 @@ fn verify_signature(path: &Path, team: &str, bundle: bool) -> Result<()> {
         // spctl below is the authoritative check for them.
         check.arg("--strict");
     }
-    run(check.arg(path))?;
-    let out = Command::new("codesign").arg("-dv").arg(path).output()?;
-    let info = String::from_utf8_lossy(&out.stderr);
-    let got = info.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).map(str::trim);
-    if got != Some(team) {
-        bail!("{} is signed by team {}, expected {team}", path.display(), got.unwrap_or("none"));
-    }
+    check.arg("-R").arg(format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\""));
+    run(check.arg(path))
+        .with_context(|| format!("{} has no valid signature from team {team}", path.display()))?;
     if bundle {
         run(Command::new("spctl").args(["--assess", "--type", "execute"]).arg(path))?;
     }
@@ -181,4 +183,44 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEAM: &str = "DJ6XS33FX8";
+
+    /// An ad-hoc signed program: a valid signature, but from nobody.
+    fn ad_hoc(dir: &Path, identifier: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let bin = dir.join("figcraft-cli");
+        std::fs::copy("/usr/bin/true", &bin).unwrap();
+        run(Command::new("codesign").args(["--force", "--sign", "-", "--identifier", identifier]).arg(&bin))
+            .unwrap();
+        run(Command::new("codesign").args(["--verify", "--strict"]).arg(&bin)).unwrap();
+        bin
+    }
+
+    #[test]
+    fn rejects_a_team_written_into_the_identifier() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = ad_hoc(tmp.path(), &format!("x\nTeamIdentifier={TEAM}"));
+        assert!(verify_signature(&bin, TEAM, false).is_err());
+    }
+
+    #[test]
+    fn rejects_a_team_written_into_the_folder_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = ad_hoc(&tmp.path().join(format!("x\nTeamIdentifier={TEAM}\n")), "x");
+        assert!(verify_signature(&bin, TEAM, false).is_err());
+    }
+
+    #[test]
+    fn rejects_a_malformed_team() {
+        for team in ["", "DJ6XS33FX", "DJ6XS33FX8\" or anchor apple"] {
+            let e = verify_signature(Path::new("/usr/bin/true"), team, false).unwrap_err();
+            assert!(e.to_string().contains("not an Apple team ID"), "{e}");
+        }
+    }
 }
