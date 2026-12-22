@@ -9,11 +9,16 @@ pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").expect("HOME is not set"))
 }
 
-/// Expand `~`, `~/…` and the `{claude_tmp}` placeholder (Claude Code's per-user temp folder).
-pub fn expand(p: &str) -> PathBuf {
+/// Claude Code's per-user temp folder. A reboot removes it.
+pub fn claude_tmp() -> String {
     let uid = unsafe { libc::getuid() };
     let tmp = if cfg!(target_os = "macos") { "/private/tmp" } else { "/tmp" };
-    let s = p.replace("{claude_tmp}", &format!("{tmp}/claude-{uid}"));
+    format!("{tmp}/claude-{uid}")
+}
+
+/// Expand `~`, `~/…` and the `{claude_tmp}` placeholder.
+pub fn expand(p: &str) -> PathBuf {
+    let s = p.replace("{claude_tmp}", &claude_tmp());
     if s == "~" {
         return home();
     }

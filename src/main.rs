@@ -264,11 +264,8 @@ fn mcp(ctx: &Ctx, apps: &[App], full_run: bool, remove: bool) -> u32 {
             if how == Confinement::None {
                 unconfined.push(app.id.as_str());
             }
-            desired.push(clients::Server {
-                name: app.id.clone(),
-                command: bin.to_string_lossy().into(),
-                args,
-            });
+            let command = bin.to_string_lossy().into();
+            desired.push(clients::Server::new(app.id.clone(), command, args, &util::claude_tmp()));
         }
     }
     if !unconfined.is_empty() {

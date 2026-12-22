@@ -1,6 +1,6 @@
 //! Registering MCP servers with clients: Claude Code, Claude Desktop, Cursor.
 //!
-//! craftctl owns only entries whose command lives under its CLI folder ("managed" entries):
+//! craftctl owns only entries that run a CLI from its install folder ("managed" entries):
 //! it adds and updates the servers it is asked for, prunes managed entries for apps that are
 //! no longer wanted, and leaves everything else alone. Nothing is written when nothing changed.
 
@@ -15,6 +15,23 @@ pub struct Server {
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
+}
+
+const SH: &str = "/bin/sh";
+const MKDIR: &str = "mkdir -p -m 700 ";
+const EXEC: &str = r#"; exec "$0" "$@""#;
+
+impl Server {
+    /// Most CLIs exit at startup if an allowed folder is missing, and a reboot removes Claude's
+    /// temp folder (`tmp`). A server that is given it starts through a shell that creates it first.
+    pub fn new(name: String, command: String, args: Vec<String>, tmp: &str) -> Server {
+        if !args.iter().any(|a| a == tmp) {
+            return Server { name, command, args };
+        }
+        let mut wrapped = vec!["-c".to_string(), format!("{MKDIR}{tmp}{EXEC}"), command];
+        wrapped.extend(args);
+        Server { name, command: SH.into(), args: wrapped }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,8 +61,19 @@ pub struct Plan<'a> {
     pub managed_prefix: &'a Path,
 }
 
+/// The program an entry runs, looking through the shell that `Server::new` may add.
+fn program(entry: &Value) -> Option<&str> {
+    let command = entry.get("command")?.as_str()?;
+    if command != SH {
+        return Some(command);
+    }
+    let arg = |i: usize| entry.get("args")?.get(i)?.as_str();
+    let script = arg(1)?;
+    (arg(0)? == "-c" && script.starts_with(MKDIR) && script.ends_with(EXEC)).then(|| arg(2))?
+}
+
 fn is_managed(entry: &Value, prefix: &Path) -> bool {
-    entry.get("command").and_then(Value::as_str).is_some_and(|c| Path::new(c).starts_with(prefix))
+    program(entry).is_some_and(|c| Path::new(c).starts_with(prefix))
 }
 
 /// Apply a plan to an `mcpServers` map, returning what changed. `shape` builds a new entry.
@@ -234,6 +262,43 @@ mod tests {
         assert!(servers.contains_key("rea"), "foreign entries are kept");
         assert_eq!(servers["figcraft"]["env"]["K"], "V", "extra keys survive an update");
         assert!(merge(&mut servers, &plan, file_shape).is_empty(), "second run is a no-op");
+    }
+
+    #[test]
+    fn servers_given_the_temp_folder_create_it_and_stay_managed() {
+        let prefix = Path::new("/m/cli");
+        let new = |args: &[&str]| {
+            let args = args.iter().map(|a| a.to_string()).collect();
+            Server::new("a".into(), "/m/cli/a/a-cli".into(), args, "/tmp/claude-1")
+        };
+        assert_eq!(new(&["mcp"]).command, "/m/cli/a/a-cli", "no temp folder, no shell");
+
+        let s = new(&["mcp", "--allow-path", "/tmp/claude-1"]);
+        assert_eq!(s.command, "/bin/sh");
+        assert_eq!(s.args[2..], ["/m/cli/a/a-cli", "mcp", "--allow-path", "/tmp/claude-1"]);
+
+        let mut servers: Map<String, Value> = serde_json::from_value(json!({
+            "a": { "command": "/m/cli/a/a-cli", "args": ["mcp"] },
+            "mine": { "command": "/bin/sh", "args": ["-c", "exec x", "/m/cli/x"] },
+        }))
+        .unwrap();
+        let desired = [s];
+        let plan = Plan { desired: &desired, remove: &[], prune: true, managed_prefix: prefix };
+        assert_eq!(merge(&mut servers, &plan, file_shape), vec![Change::Update(desired[0].clone())]);
+        assert!(merge(&mut servers, &plan, file_shape).is_empty(), "second run is a no-op");
+        let plan = Plan { desired: &[], remove: &[], prune: true, managed_prefix: prefix };
+        assert_eq!(merge(&mut servers, &plan, file_shape), vec![Change::Remove("a".into())]);
+        assert!(servers.contains_key("mine"), "other shell entries are foreign");
+    }
+
+    #[test]
+    fn wrapped_server_starts_when_the_temp_folder_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("claude-1").to_string_lossy().into_owned();
+        // `ls` fails on a missing folder, as the CLIs do.
+        let s = Server::new("a".into(), "/bin/ls".into(), vec![tmp.clone()], &tmp);
+        assert!(Command::new(&s.command).args(&s.args).status().unwrap().success());
+        assert!(Path::new(&tmp).is_dir());
     }
 
     #[test]

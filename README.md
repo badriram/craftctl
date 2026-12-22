@@ -100,7 +100,9 @@ lightcraft = ["--compact"]   # ~400 tools otherwise
 pdfcraft = ["--compact"]     # ~200 tools otherwise
 ```
 
-`{claude_tmp}` is Claude Code's temp folder. Unknown keys are an error, so typos don't pass silently.
+`{claude_tmp}` is Claude Code's temp folder. A reboot removes it, and most of the CLIs exit at startup
+if an allowed folder is missing, so servers that are given it start through `/bin/sh`, which creates
+it first. Unknown keys are an error, so typos don't pass silently.
 
 ## MCP servers and file access
 
@@ -115,7 +117,7 @@ AniCraft, FilmCraft and Craft Anything). craftctl says so on every run; their se
 whatever your user account can, so leave tool approval on in your MCP client, or list them in
 `mcp_exclude`.
 
-craftctl only touches MCP entries whose command lives in its install folder: it adds, updates
+craftctl only touches MCP entries that run a CLI from its install folder: it adds, updates
 and prunes those, and leaves every other server alone. A client config is rewritten only when
 something changed (Claude Desktop and Cursor keep a `.craftctl.bak` of the previous file). Claude Desktop's config
 is `~/Library/Application Support/Claude/` on macOS and `~/.config/Claude/` on Linux.

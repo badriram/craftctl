@@ -1,9 +1,10 @@
 //! User configuration: `~/.config/craftctl/config.toml` (or `$CRAFTCTL_CONFIG`).
 
-use crate::util::{expand, home};
+use crate::util::{claude_tmp, expand, home};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
 /// Written on first run, so every setting is visible and documented.
@@ -24,7 +25,7 @@ mcp_exclude = []
 
 # Folders the MCP servers may read and write; the apps refuse anything else.
 # Apps that accept a single folder get the FIRST entry. Missing folders are skipped,
-# except the first, which is created. {claude_tmp} is Claude Code's temp folder.
+# except the first and {claude_tmp} (Claude Code's temp folder), which are created.
 allow_paths = ["~/Documents/Craft", "{claude_tmp}"]
 
 # Where craftctl keeps CLIs (and on Linux, the apps). Default: ~/Applications/artcraft on
@@ -105,13 +106,18 @@ impl Config {
         expand(&self.bin_dir)
     }
 
-    /// Allowed folders that exist, in order (the first one is created if missing).
+    /// Allowed folders that exist, in order. The first one is created if missing, and so is
+    /// Claude's temp folder: a run right after a reboot must not drop it from the servers.
     pub fn roots(&self) -> Vec<String> {
         if let Some(first) = self.allow_paths.first() {
             let p = expand(first);
             if p.starts_with(home()) && !p.exists() {
                 let _ = std::fs::create_dir_all(&p);
             }
+        }
+        let tmp = PathBuf::from(claude_tmp());
+        if self.allow_paths.iter().any(|p| expand(p) == tmp) {
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&tmp);
         }
         self.allow_paths
             .iter()
