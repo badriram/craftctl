@@ -45,6 +45,15 @@ fn app_asset(app: &App, rel: &Release) -> String {
     format!("{}-{}-macos-universal.dmg", app.id, rel.version)
 }
 
+/// The release's CLI zip: the universal one, or else the one for this Mac's chip (some apps
+/// publish only those). `arch` is "aarch64" or "x86_64", as the release names use.
+fn cli_asset(app: &App, rel: &Release, arch: &str) -> Option<String> {
+    ["universal", arch]
+        .map(|a| format!("{}-cli-{}-macos-{a}.zip", app.id, rel.version))
+        .into_iter()
+        .find(|name| rel.asset(name).is_some())
+}
+
 /// The GUI app was deleted from /Applications but its CLI is still here: the person removed
 /// the app. Only when craftctl installs GUI apps and the release has one, so CLI-only apps
 /// are never taken for removed.
@@ -143,10 +152,9 @@ fn update_cli(ctx: &Ctx, app: &App, rel: &Release) -> Result<String> {
         return Ok(format!("cli {} ok", have.unwrap_or_default()));
     }
     let from = have.unwrap_or_else(|| "-".into());
-    let asset = format!("{}-cli-{}-macos-universal.zip", app.id, rel.version);
-    if rel.asset(&asset).is_none() {
+    let Some(asset) = cli_asset(app, rel, std::env::consts::ARCH) else {
         return Ok("cli: no macOS CLI in release".into());
-    }
+    };
     if ctx.dry_run {
         return Ok(format!("cli {from} -> {} (dry run)", rel.version));
     }
@@ -190,6 +198,36 @@ mod tests {
     use super::*;
 
     const TEAM: &str = "DJ6XS33FX8";
+
+    #[test]
+    fn cli_download_is_universal_or_else_for_this_chip() {
+        let s = String::from;
+        let app = App {
+            id: s("solidcraft"),
+            name: s("SolidCraft"),
+            binary: s("solidcraft"),
+            bundle_name: s("SolidCraft"),
+            repo: s("tangency-labs/solidcraft"),
+            team: s("G5QA5U5X2S"),
+            linux_key: None,
+            tagline: None,
+        };
+        let pick = |builds: &[&str], arch| {
+            let assets = builds.iter().map(|b| crate::net::Asset {
+                name: format!("solidcraft-cli-1.0.0-{b}.zip"),
+                url: String::new(),
+                digest: None,
+            });
+            let rel = Release { tag: s("v1.0.0"), version: s("1.0.0"), assets: assets.collect() };
+            cli_asset(&app, &rel, arch)
+        };
+        let split = ["macos-aarch64", "macos-x86_64", "windows-arm64"];
+        assert_eq!(pick(&split, "aarch64").unwrap(), "solidcraft-cli-1.0.0-macos-aarch64.zip");
+        assert_eq!(pick(&split, "x86_64").unwrap(), "solidcraft-cli-1.0.0-macos-x86_64.zip");
+        let all = ["macos-aarch64", "macos-x86_64", "macos-universal"];
+        assert_eq!(pick(&all, "aarch64").unwrap(), "solidcraft-cli-1.0.0-macos-universal.zip");
+        assert_eq!(pick(&["macos-aarch64"], "x86_64"), None);
+    }
 
     /// An ad-hoc signed program: a valid signature, but from nobody.
     fn ad_hoc(dir: &Path, identifier: &str) -> PathBuf {
