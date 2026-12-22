@@ -6,7 +6,7 @@ permissions:
   contents: write
 jobs:
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -17,6 +17,9 @@ jobs:
           mkdir dist
           lipo -create -output dist/craftctl \
             target/aarch64-apple-darwin/release/craftctl target/x86_64-apple-darwin/release/craftctl
+          # Built on Intel: check the Apple silicon half is there and signed, or it won't start.
+          lipo -archs dist/craftctl | grep -w arm64
+          codesign --verify --strict --arch arm64 dist/craftctl
           cp LICENSE-MIT LICENSE-APACHE NOTICE README.md dist/
           tar -czf craftctl-macos-universal.tar.gz -C dist .
       - uses: actions/upload-artifact@v4
